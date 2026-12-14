@@ -1,49 +1,49 @@
-var urlList = [];
-var browser = chrome || browser;
+const DEBUG = true;
+const TAG = "[BD]";
+function dbg(...a){ if (DEBUG) console.log(TAG, ...a); }
+function dbgWarn(...a){ if (DEBUG) console.warn(TAG, ...a); }
+function dbgErr(...a){ if (DEBUG) console.error(TAG, ...a); }
+
+var urlList = ["https://hdrezka.ag", "https://hdrezka.cm", "https://hdrezka.me", "https://hdrezka.co", "https://hdrezka-home.tv", "https://rezka-ua.co"];
+var browser = globalThis.chrome ?? globalThis.browser;
+dbg("browser:", browser === globalThis.chrome ? "chrome" : "firefox");
 
 browser.storage.sync.get("urlList").then((data) => {
-	urlList = data.urlList || ["https://hdrezka.ag", "https://hdrezka.cm", "https://hdrezka.me", "https://hdrezka.co", "https://hdrezka-home.tv"];
+	urlList = data.urlList || [];
+	dbg("urlList loaded:", urlList);
 
 	browser.storage.onChanged.addListener((changes) => {
-		if (changes.urlList){
-			urlList = changes.urlList.newValue
+		if (!changes.urlList) return;
+		urlList = changes.urlList.newValue;
+		const newValue = changes.urlList.newValue || [];
+		const oldValue = changes.urlList.oldValue || [];
+		const addedSites = newValue.filter(s => !oldValue.includes(s));
+		dbg("addedSites:", addedSites);
 
-			let newValue = changes.urlList.newValue;
-			let oldValue = changes.urlList.oldValue;
-
-			let addedSites = newValue.filter(site => !oldValue || !oldValue.includes(site));
-			browser.tabs.query({}, function(tabs) {
-				tabs.forEach(tab => {
-					if (tab.status == "complete"){
-						let url = new URL(tab.url)
-						if (addedSites.includes(url.origin)) {
-							executeScript(tab.id)
-							executeBefore(tab.id)
-							browser.action.setIcon({
-								path: { 128: "images/logo.png" },
-								tabId: tab.id
-							})
-						}
-					}
-				})
-			})
-		}
-	})
-})
+		browser.tabs.query({}, (tabs) => {
+			tabs.forEach(tab => {
+				if (tab.status !== "complete") return;
+				let url;
+				try { url = new URL(tab.url); } catch { return; }
+				if (addedSites.includes(url.origin)){
+					dbg("inject tab", tab.id, url.origin);
+					executeScript(tab.id);
+					browser.action.setIcon({ path: { 128: "images/logo.png" }, tabId: tab.id });
+				}
+			});
+		});
+	});
+});
 
 browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-	if (changeInfo.status == 'complete' || changeInfo.status == 'loading'){
-		let url = new URL(tab.url)
-		if (urlList.includes(url.origin)) {
-			changeInfo.status == 'complete' ? executeScript(tabId) : executeBefore(tabId)
-			browser.action.setIcon({
-				path: { 128: "images/logo.png" },
-				tabId: tab.id
-			})
-		}
-	}
-})
-
+	if (changeInfo.status !== "complete" && changeInfo.status !== "loading") return;
+	let url;
+	try { url = new URL(tab.url); } catch { return; }
+	if (!urlList.includes(url.origin)) return;
+	dbg("tab update", tabId, changeInfo.status, url.origin);
+	if (changeInfo.status === "complete") executeScript(tabId); else executeBefore(tabId);
+	browser.action.setIcon({ path: { 128: "images/logo.png" }, tabId: tab.id });
+});
 
 function executeScript(tabId){
 	browser.storage.sync.get({
@@ -52,12 +52,16 @@ function executeScript(tabId){
 		inline_downloader: false,
 		downloader_type: "fetch",
 		chunk_size: 5,
+		parallel_chunks: 2,
 		filename_structure: "",
 		hideVK: true,
 		subtitles: true,
 		mobileMode: false,
-	}, results => {
-		let chrome_arr = {
+		debug: true
+	}, (results) => {
+		results.downloader_type = "fetch";
+		dbg("inject MainScript", tabId, results);
+		const chrome_arr = {
 			downloadStr: browser.i18n.getMessage("downloadStr"),
 			downloadLinkDesc: browser.i18n.getMessage("downloadLinkDesc"),
 			subtitles: browser.i18n.getMessage("subtitles"),
@@ -67,950 +71,629 @@ function executeScript(tabId){
 			errorStr: browser.i18n.getMessage("errorStr"),
 			vpnErrorMsg: browser.i18n.getMessage("vpnErrorMsg"),
 			args: results
-		}
+		};
 		browser.scripting.executeScript({
-			target: { tabId: tabId },
+			target: { tabId },
 			func: MainScript,
 			args: [chrome_arr],
 			world: "MAIN"
-		});
-	})
+		}).then(() => dbg("MainScript injected", tabId))
+		  .catch(e => dbgErr("inject failed:", e));
+	});
 }
+
 function executeBefore(tabId){
-	browser.storage.sync.get({
-		mobileMode: false
-	}, results => {
+	browser.storage.sync.get({ mobileMode: false, debug: true }, (results) => {
+		dbg("inject beforeLoaded", tabId);
 		browser.scripting.executeScript({
-			target:{ tabId: tabId },
+			target: { tabId },
 			func: beforeLoaded,
 			args: [results]
-		});
-	})
+		}).then(() => dbg("beforeLoaded injected", tabId))
+		  .catch(e => dbgErr("beforeLoaded failed:", e));
+	});
 }
 
-
 function beforeLoaded(args){
-	if (args.mobileMode){ mobileView() }
+	const log = (...a) => { if (args.debug !== false) console.log("[BD]", ...a); };
+	log("beforeLoaded. mobileMode:", args.mobileMode);
+	if (args.mobileMode) mobileView();
 
 	function mobileView(){
-		let viewportMeta = document.querySelector("meta[name='viewport']");
-		if (viewportMeta) {
-			viewportMeta.content = "width=device-width, initial-scale=1.0";
-		} else {
-			viewportMeta = document.createElement("meta");
-			viewportMeta.name = "viewport";
-			viewportMeta.content = "width=device-width, initial-scale=1.0";
-			document.head.appendChild(viewportMeta);
+		log("mobileView");
+		let vp = document.querySelector("meta[name='viewport']");
+		if (vp) vp.content = "width=device-width, initial-scale=1.0";
+		else {
+			vp = document.createElement("meta");
+			vp.name = "viewport";
+			vp.content = "width=device-width, initial-scale=1.0";
+			document.head.appendChild(vp);
 		}
-		const style = document.createElement('style');
-		style.innerHTML = `
-			.b-dwnapp,.b-post__schedule_list,.b-sidelist__holder{overflow:auto}#translators-list li,body{min-width:0}body.active-brand,body.active-brand.pp{padding-top:0!important}#cdnplayer,#cdnplayer-container,#footer,#top-head,#top-nav,#wrapper,.b-container.b-wrapper,.b-footer__inner.b-wrapper,.b-footer__left,.b-tophead.b-wrapper,.b-topnav.b-wrapper,.b-wrapper:has(.b-content__crumbs){width:100%!important}#top-nav{display:flex;height:100%}#search{position:unset}#topnav-menu,.b-content__inline_sidebar,.b-post__social_holder .share-label,.b-post__social_holder .share-list,.b-post__wait_status,.b-simple_episodes__list:before{display:none}.b-tophead-right.user-things.pull-right{width:100%;display:flex;justify-content:space-evenly}#search-results,.b-content__columns,.b-content__inline_inner.b-content__inline_inner_mainprobar,.b-content__inline_inner_main{padding-right:0}#cdnplayer-preloader,.b-collections__newest_inner,.b-content__main,.b-wrapper.nopadd{width:100%}.b-post__infotable{display:flex;flex-wrap:wrap;justify-content:center;padding-left:0}.b-post__infotable_left{margin-left:0}#translators-list{display:grid;grid-template-columns:1fr 1fr}.b-addcomment__actions,.b-content__htitle,.b-post__infolast,.b-post__origtitle,.b-post__title,.b-user__settings_holder_save{text-align:center}.b-sidelist__holder .b-sidelist{display:flex;padding:0 5px}.b-sidelist__holder .b-sidelist div{flex-shrink:0}#ps-content-holder,.b-post__description{padding:10px}.b-content__inline:has(#videosaves-list){overflow:auto}.b-content__inline:has(.b-favorites_content__sidebar){padding-top:10px}#videosaves-list .info,#videosaves-list .title{min-width:120px}.b-search__live_all,.b-search__live_section{margin:0}.b-favorites_content__sidebar{float:unset;margin:auto}.b-content__main_filters{margin:0!important;display:flex;flex-direction:column;align-items:flex-start}.b-content__filters_types{display:flex;width:100%;flex-direction:column-reverse}.b-content__inline_items{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));padding:10px;box-sizing:border-box}.b-navigation{grid-column:1/-1}.b-content__inline_items .b-content__inline_item,.b-post__schedule_table .td-4{width:auto}#newest-slider{width:100%;padding:0}.b-simple_episodes__list{display:grid;grid-template-columns:1fr 1fr 1fr}#hd-comments-list{overflow:hidden}.b-post__actions:has(#user-favorites-holder[style*=block]) td:has(#comments-list-button){display:none}.b-post__schedule_block_title{display:flex}#ps-trailer-player,#ps-trailer-player iframe,.b-content__main_filters_item,.b-post__schedule_block_title .title{width:100%}.b-post__schedule_list .load-more{text-align:left;padding-left:1rem}.b-post__schedule_list table{min-width:max-content}.b-post__schedule_table .td-5{width:auto;padding:1rem}input[type=password],input[type=text],select{width:100%!important;box-sizing:border-box;max-width:90vw;display:block;margin:auto}.b-tabs__main{display:flex;flex-direction:column;gap:5px;padding:10px}.b-user__settings label{margin-left:1rem}textarea.b-area.b-field{max-width:95vw!important;display:block;margin:auto}.b-addcomment__actions .actions-left{float:unset}.b-userprofile__avatar_wrapper{display:flex;flex-direction:column;width:100dvw;align-items:center}.choose-avatar-holder{margin:10px}#login-popup,#register-popup{top:50%!important;left:50%!important;transform:translate(-50%,-50%);margin:0!important;width:95vw;box-sizing:border-box}.register_button{width:100%!important}.b-content__main_filters_item a{width:100%;box-sizing:border-box}.tooltipster-base{min-width:unset!important;max-width:unset!important;}#ps-favorites-content{padding:40px 10px;}#ps-favorites-holderbuttons{text-align:center;}
-		`
+		const style = document.createElement("style");
+		style.textContent = "body{min-width:0}";
 		document.head.appendChild(style);
 	}
 }
 
-
-function MainScript(chrome_i18n) {
+function MainScript(chrome_i18n){
 	var args = chrome_i18n.args;
 
-	if (args.hideVK){ hideVK() }
+	function dbg(...a){ if (args.debug !== false) console.log("[BD]", ...a); }
+	function dbgWarn(...a){ if (args.debug !== false) console.warn("[BD]", ...a); }
+	function dbgErr(...a){ if (args.debug !== false) console.error("[BD]", ...a); }
+
+	dbg("MainScript START", args);
+	if (args.hideVK) hideVK();
+
+	let runtimeParallel = Math.max(1, parseInt(args.parallel_chunks) || 2);
+	let runtimeChunkMB = Math.max(1, parseInt(args.chunk_size) || 5);
+
+	async function fetchWithTimeout(url, opts = {}, ms = 120000){
+		const c = new AbortController();
+		const t = setTimeout(() => c.abort(), ms);
+		try { return await fetch(url, { ...opts, signal: c.signal }); }
+		finally { clearTimeout(t); }
+	}
+
+	function getActiveSeason(){
+		const el = document.querySelector("#simple-seasons-tabs .active [data-tab_id], #simple-seasons-tabs .active");
+		return {
+			id: el?.getAttribute("data-tab_id") || el?.getAttribute("data-id") || null,
+			name: el?.textContent.trim() || null
+		};
+	}
+
+	function detectEpisodes(){
+		const season = getActiveSeason();
+		const episodes = [];
+		const seen = new Set();
+		const containers = [];
+		["#simple-episodes-tabs", ".b-simple_episodes__list", "#simple-episodes-list"].forEach(sel => {
+			document.querySelectorAll(sel).forEach(el => { if (!containers.includes(el)) containers.push(el); });
+		});
+		containers.forEach(container => {
+			const byClass = container.querySelectorAll(".b-simple_episode__item");
+			const byAttr = container.querySelectorAll("[data-episode_id]");
+			const list = byClass.length ? byClass : byAttr;
+			list.forEach(el => {
+				const id = el.getAttribute("data-episode_id");
+				if (!id || seen.has(id)) return;
+				seen.add(id);
+				episodes.push({
+					id,
+					name: (el.textContent || "").trim().slice(0, 60),
+					seasonId: el.getAttribute("data-season_id") || season.id,
+					href: el.getAttribute("href") || el.querySelector("a")?.getAttribute("href") || null
+				});
+			});
+		});
+		dbg("detectEpisodes:", episodes.length, "season", season.id);
+		return { episodes, season };
+	}
+
+	let filmInfo = null;
+	let episodeCache = [];
 
 	function getFilmInfo(){
-		const title = document.querySelector('.b-content__main .b-post__title')?.textContent.trim()
+		const title = document.querySelector(".b-content__main .b-post__title")?.textContent.trim();
 		const post_id = (
 			document.getElementById("post_id")?.getAttribute("value") ||
 			document.getElementById("send-video-issue")?.getAttribute("data-id") ||
 			document.getElementById("user-favorites-holder")?.getAttribute("data-post_id") ||
 			window.location.pathname.split("/").filter(Boolean).pop().split("-")[0]
-		)
-		const image = (
-			document.querySelector('.b-content__main .b-sidecover a')?.getAttribute("href") ||
-			document.querySelector('.b-content__main .b-sidecover img')?.getAttribute("src")
-		)
-		const filmType = document.head.querySelector('meta[property="og:type"]')?.getAttribute("content")
-		if (!(filmType && ["video.tv_series", "video.movie"].includes(filmType))){
-			console.error("Failed to get film type")
-		}
-		const currentEpisode = _=>{
-			const el = document.querySelector("#simple-episodes-tabs .active")
-			if (el){
-				return {
-					id: el.getAttribute("data-episode_id"),
-					name: el.textContent.trim()
-				}
-			}
-		}
-		const currentSeason = _=>{
-			const el = document.querySelector("#simple-seasons-tabs .active")
-			if (el){
-				return {
-					id: el.getAttribute("data-tab_id"),
-					name: el.textContent.trim()
-				}
-			}
-		}
-		const translator = _=>{
-			const el = document.querySelector("#translators-list .active")
-			if (el){
-				return {
-					id: el.getAttribute("data-translator_id"),
-					name: el.textContent.trim()
-				}
-			} else {
-				const tr = [...document.querySelectorAll(".b-post__info tr")]
-					.find(e => e.textContent.includes("переводе"))
-				if (!tr){console.error("Failed to find translator name")}
-				const tr_name = tr?.querySelector("td:last-child").textContent.trim()
-				
-				const initCDNEvents = {'video.tv_series': 'initCDNSeriesEvents', 'video.movie': 'initCDNMoviesEvents'}
-				const tr_id = document.documentElement.textContent
-					.split(`sof.tv.${initCDNEvents[filmType]}`).pop().split("{")[0].split(",")[1].trim()
-				return {
-					id: tr_id,
-					name: tr_name
-				}
-			}
-		}
-		return {
-			"id": post_id,
-			"type": filmType,
-			"title": title, "image": image,
-			"season": currentSeason(), "episode": currentEpisode(),
-			"translator": translator()
-		}
-	}
-
-	let player = document.getElementById('player')
-	if (player){
-		let videoElement=_=>{return player.querySelector("video")}
-		document.title = getFilmInfo().title;
-
-		videoElement().addEventListener("play",_=>{
-			if ("mediaSession" in navigator) {
-				let filmInfo = getFilmInfo()
-				navigator.mediaSession.metadata = new MediaMetadata({
-					title: filmInfo.title,
-					artist: [filmInfo.season?.name, filmInfo.episode?.name].filter(Boolean).join(' • ') || filmInfo.translator?.name,
-					artwork: [{ src: filmInfo.image }]
-				})
-			}
-		})
-		videoElement().addEventListener("timeupdate",_=>{
-			const video = videoElement()
-			navigator.mediaSession.setPositionState({
-				duration: video.duration || 0,
-				playbackRate: video.playbackRate,
-				position: video.currentTime
-			})
-		})
-
-		if (args.download){
-			main()
-			let temp_video_src = videoElement().src
-			let observer = new MutationObserver(function(mutations) {
-				mutations.forEach(function(mutation) {
-					let current_video_src = videoElement().src
-					if (temp_video_src != current_video_src) {
-						temp_video_src = current_video_src
-						main()
-					}
-				})
-			})
-			observer.observe(document.querySelector("body"), {childList: true, subtree: true})
-		}
-	}
-
-	function hideVK(){
-		let el_ = document.getElementById("vk_groups");
-		if (el_){
-			el_.style.display = "none";
-		}
-	}
-
-	function main(){
-		createButton()
-		const film_info = getFilmInfo()
-		console.table(film_info)
-		updateDownloadMenuHeader(
-			[film_info.season?.name, film_info.episode?.name].filter(Boolean).join(' • ') ||
-			film_info.translator?.name || film_info.title
-		)
-		updateDownloadMenuBody(LOADER())
-		makeRequest({
-			data: {
-				id: film_info.id,
-				translator_id: film_info.translator.id,
-				season: film_info?.season?.id,
-				episode: film_info?.episode?.id,
-				action: film_info.type == "video.movie" ? "get_movie" : "get_stream"
-			}
-		}).then(data => {
-			createDownloadMenu(data)
-		}).catch(err=>{
-			console.error(err)
-			vpnAlert()
-		})
-	}
-
-	async function makeRequest({
-		url = "ajax/get_cdn_series/",
-		data = {}
-	}){
-		const filtered = Object.fromEntries(
-			Object.entries(data).filter(([k, v]) => v)
-		)
-		const res = await fetch(new URL(url, window.location.origin), {
-			method: "POST",
-			headers: {"Content-Type": "application/x-www-form-urlencoded"},
-			body: new URLSearchParams(filtered)
-		})
-		if (!res.ok) {
-			throw new Error(`Request failed: ${res.status}`)
-		}
-		const result = await res.json()
-		if (!result?.success) {
-			throw new Error(`Server error: ${result?.message}`)
-		}
-		return result
+		);
+		const filmType = document.head.querySelector('meta[property="og:type"]')?.getAttribute("content");
+		const currentEpisode = () => {
+			const el = document.querySelector("#simple-episodes-tabs .active");
+			return el ? { id: el.getAttribute("data-episode_id"), name: el.textContent.trim() } : undefined;
+		};
+		const currentSeason = () => {
+			const el = document.querySelector("#simple-seasons-tabs .active");
+			return el ? { id: el.getAttribute("data-tab_id"), name: el.textContent.trim() } : undefined;
+		};
+		const translator = () => {
+			const el = document.querySelector("#translators-list .active");
+			if (el) return { id: el.getAttribute("data-translator_id"), name: el.textContent.trim() };
+			const tr = [...document.querySelectorAll(".b-post__info tr")].find(e => e.textContent.includes("переводе"));
+			const trName = tr?.querySelector("td:last-child").textContent.trim();
+			const init = { "video.tv_series": "initCDNSeriesEvents", "video.movie": "initCDNMoviesEvents" };
+			const trId = document.documentElement.textContent.split(`sof.tv.${init[filmType]}`).pop().split("{")[0].split(",")[1].trim();
+			return { id: trId, name: trName };
+		};
+		const info = { id: post_id, type: filmType, title, season: currentSeason(), episode: currentEpisode(), translator: translator() };
+		dbg("getFilmInfo:", info);
+		return info;
 	}
 
 	function clearTrash(data){
-		function product(iterables, repeat) {
+		function product(iterables, repeat){
 			var argv = Array.prototype.slice.call(arguments), argc = argv.length;
-			if (argc === 2 && !isNaN(argv[argc - 1])) {
+			if (argc === 2 && !isNaN(argv[argc - 1])){
 				var copies = [];
-			for (var i = 0; i < argv[argc - 1]; i++) {
-				copies.push(argv[0].slice()); // Clone
+				for (var i = 0; i < argv[argc - 1]; i++) copies.push(argv[0].slice());
+				argv = copies;
 			}
-			argv = copies;
-			}
-			return argv.reduce(function tl(accumulator, value) {
-			var tmp = [];
-			accumulator.forEach(function(a0) {
-				value.forEach(function(a1) {
-				tmp.push(a0.concat(a1));
-				});
-			});
-			return tmp;
+			return argv.reduce(function tl(acc, value){
+				var tmp = [];
+				acc.forEach(function(a0){ value.forEach(function(a1){ tmp.push(a0.concat(a1)); }); });
+				return tmp;
 			}, [[]]);
 		}
-		function unite(arr){
-			var final = [];
-			arr.forEach(function(e){
-				final.push(e.join(""))
-			})
-			return final;
-		}
-		var trashList = ["@","#","!","^","$"];
-		var two = unite(product(trashList, 2));
-		var tree = unite(product(trashList, 3));
-		var trashCodesSet = two.concat(tree);
-
-		var arr = data.replace("#h", "").split("//_//");
-		var trashString = arr.join('');
-
-		trashCodesSet.forEach(function(i){
-			var temp = btoa(i)
-			trashString = trashString.replaceAll(temp, '')
-		})
-		try{
-			var final_string = atob(trashString);
-		} catch{
-			console.error("[Error] Failed to execute clearTrash() on string")
-			return trashString;
-		}
-		return final_string;
+		function unite(arr){ var f = []; arr.forEach(e => f.push(e.join(""))); return f; }
+		var trash = ["@","#","!","^","$"];
+		var two = unite(product(trash, 2));
+		var tree = unite(product(trash, 3));
+		var set = two.concat(tree);
+		var str = data.replace("#h", "").split("//_//").join("");
+		set.forEach(i => { str = str.replaceAll(btoa(i), ""); });
+		try { return atob(str); } catch(e){ dbgErr("clearTrash:", e); return null; }
 	}
 
-	function createButton() {
-		if (!document.getElementById("downloadButton")){
-			const parent = document.getElementById("send-video-issue")
-			const button = document.createElement("div");
-			button.id = "downloadButton"
-			button.title = chrome_i18n.downloadStr
-			const svg = makeSVG("0 0 330 330", "m211.667 127.121-31.669 31.666V75c0-8.285-6.716-15-15-15-8.284 0-15 6.715-15 15v83.787l-31.665-31.666c-5.857-5.857-15.355-5.857-21.213 0-5.858 5.859-5.858 15.355 0 21.213l57.271 57.271A14.95 14.95 0 0 0 164.997 210c3.838 0 7.678-1.465 10.607-4.393l57.275-57.271c5.857-5.857 5.858-15.355.001-21.215-5.859-5.857-15.356-5.857-21.213 0zM195 240h-60c-8.284 0-15 6.715-15 15 0 8.283 6.716 15 15 15h60c8.284 0 15-6.717 15-15 0-8.285-6.716-15-15-15z")
-			svg.setAttribute("fill", "green")
-			button.appendChild(svg)
-			button.style.right = "55px"
-			button.style.top = "0"
-			button.style.height = "50px"
-			button.style.width = "50px"
-			button.style.position = "absolute"
-			button.style.cursor = "pointer"
-			button.style.transition = "0.3s"
-			button.style.background = "#2d2d2d"
-			button.onmouseover = function(){
-				button.style.background = "#4D4D4D"
-			}
-			button.onmouseout = function(){
-				button.style.background = "#2d2d2d"
-			}
-			button.onclick = show_download_menu
-			parent.parentNode.insertBefore(button, parent);
-		}
-		if (!document.getElementById("downloadMenu")){
-			const menu = document.createElement("div")
-			menu.id = "downloadMenu"
-			menu.style.minHeight = "120px"
-			menu.style.width = "200px"
-			menu.style.background = "rgba(93, 93, 93, 0.5)"
-			menu.style.backdropFilter = "blur(5px)"
-			menu.style.position = "absolute"
-			menu.style.borderRadius = "6px"
-			menu.style.padding = "4px"
-			menu.style.filter = "drop-shadow(black 0 0 4px)"
-			menu.style.boxShadow = "0 2px 4px black"
-			menu.style.zIndex = "100"
-			menu.style.right = args.mobileMode ? "5px" : "0"
-			menu.style.top = "55px"
-			menu.style.display = "none"
-			menu.style.opacity = 0
-			menu.style.transform = "scale(0)"
-			menu.style.transformOrigin = "top center"
-			menu.style.transition = "0.5s"
-			menu.style.userSelect = "none"
-			menu.style.overflow = "hidden"
-			menu.style.flexDirection = "column"
-
-			const header = document.createElement("h4")
-			header.className = "download-menu-header"
-			header.style.whiteSpace = "nowrap"
-			header.style.textAlign = "center"
-			header.style.overflow = "hidden"
-			header.style.textOverflow = "ellipsis"
-			header.style.padding = "0.5rem 0.25rem"
-			header.style.borderBottom = "1px solid gray"
-			header.style.color = "white"
-
-			const body = document.createElement("div")
-			body.className = "download-menu-body"
-			body.style.margin = "auto"
-			body.style.width = "100%"
-			body.style.paddingTop = "5px"
-			
-			const popup = document.createElement("div")
-			popup.className = "download-menu-popup"
-			popup.style.position = "absolute"
-			popup.style.inset = 0
-			popup.style.zIndex = 2
-			popup.style.background = "rgb(0, 0, 0, 0.85)"
-			popup.style.padding = "5px"
-			popup.style.visibility = "hidden"
-			popup.style.display = "flex";
-			popup.style.flexDirection = "column";
-			popup.style.justifyContent = "center";
-			popup.style.alignItems = "center";
-			popup.style.gap = "5px";
-			popup.style.transition = "0.5s ease-in-out"
-			popup.style.textAlign = "center"
-
-			menu.appendChild(header)
-			menu.appendChild(body)
-			menu.appendChild(popup)
-			document.getElementById("send-video-issue").parentNode.appendChild(menu)
-		}
-		else{
-			updateDownloadMenuHeader()
-			updateDownloadMenuBody(LOADER())
-		}
-	}
-	function downloadMenuExists(){
-		if (document.getElementById("downloadMenu")){return true}
-		else {console.error("Trying to change download menu, but it is not created yet.")}
-	}
-	function updateDownloadMenuHeader(text=""){
-		if (downloadMenuExists()){
-			const header = document.querySelector("#downloadMenu .download-menu-header")
-			header.textContent = text
-			header.style.visibility = text ? "visible" : "hidden"
-		}
-	}
-	function updateDownloadMenuBody(content=null){
-		if (downloadMenuExists()){
-			document.querySelector("#downloadMenu .download-menu-body").replaceChildren(...content?.children || [])
-		}
-	}
-	function updateDownloadMenuPopup(content=null, visible=true){
-		if (downloadMenuExists()){
-			const popup = document.querySelector("#downloadMenu .download-menu-popup")
-			popup.replaceChildren(...content?.children || [])
-			popup.style.opacity = visible ? 1 : 0
-			popup.style.visibility = visible ? "visible" : "hidden"
-		}
+	function decodeLinks(raw){
+		if (!raw || typeof raw !== "string") return null;
+		if (!raw.includes("#h") && !raw.includes("//_//")) { dbg("decode: plain"); return raw; }
+		dbg("decode: encoded");
+		return clearTrash(raw);
 	}
 
-	async function createDownloadMenu(data){
-		if (data.url){
-			const array = clearTrash(data.url).split(",")
-			let seen = [];
-			const result = array.map(e => {
-				let temp = e.split("[")[1].split("]");
-				let quality = temp[0].replace(/<[^>]*>/g, "").trim();
-				let links = temp[1].split(" or ").map(x => x.trim())
-					.filter(x => x.endsWith(".mp4") && !seen.includes(x));
-				links.forEach(link => seen.push(link));
-				return links.length ? { [quality]: links } : null;
-			}).filter(Boolean).reduce((a, b) => Object.assign(a, b), {});
-
-			const root = document.createElement("div")
-			for (let [quality, links] of Object.entries(result)) {
-				for (let link of links){
-					let size = await getFileSize(link, args.fast_filesize);
-					if (size === null){
-						console.error({"_": "Error", "name": quality, "url": link})
-					} else{
-						let element = makeLink(quality, link, formatBytes(size, 1));
-						root.appendChild(element);
-						break
-					}
-				}
-			}
-			if (root.children.length == 0){
-				vpnAlert()
-			} else {
-				if (args.subtitles && data.subtitle){
-					const subs_el = buildSubtitles(data.subtitle)
-					root.appendChild(subs_el)
-				}
-				updateDownloadMenuBody(root)
-				donationPopup()
-			}
-		}
-	}
-
-	function buildFileName(name, origName, season, episode, translation, res, year){
-		if (args.filename_structure){
-			let selectArray = {
-				"title": name,
-				"origTitle": origName,
-				"s": season,
-				"ep": episode,
-				"tr": translation,
-				"res": res,
-				"year": year
-			}
-			let temp = args.filename_structure
-			Object.keys(selectArray).forEach(function(e){
-				if (selectArray[e]){
-					temp = temp.replaceAll("%" + e, selectArray[e])
-				}else{
-					temp = temp.replaceAll("%" + e, "")
-				}
-			})
-			return temp
-		}else{return "video"}
-	}
-
-	function makeLink(title, href, size){
-		let filename = href.split('/').pop()
-		let a = document.createElement("a")
-		if (args.inline_downloader){
-			a.title = chrome_i18n.downloadStr
-			a.onclick = async _=>{
-				if (!a.getAttribute("blocked")){
-					a.setAttribute("blocked", true)
-					let season, episode, translation, origName;
-					let el = document.querySelector("#simple-episodes-tabs .active")
-					if (el){
-						season = el.getAttribute("data-season_id")
-						episode = el.getAttribute("data-episode_id")
-					}
-					let el2 = document.querySelector("#translators-list .active")
-					if (el2){
-						translation = el2.textContent.trim()
-					}
-					let name = document.querySelector('.b-content__main .b-post__title').textContent.split("/")[0].trim()
-					let origNameEl = document.querySelector('.b-content__main .b-post__origtitle')
-					if (origNameEl){
-						origName = origNameEl.textContent.split("/")[0].trim()
-					} else{
-						origName = name
-					}
-					let year = document.querySelector('.b-content__main .b-post__info a[href*="/year/"]')?.getAttribute("href")?.match(/\d{4}/)?.[0]
-					let targetFileName = buildFileName(name, origName, season, episode, translation, title, year)
-
-					let div = document.createElement("span")
-					div.className = "download-area"
-					div.style.display = "flex"
-					div.style.alignItems = "center"
-					div.style.padding = "6px 0"
-					let progress = document.createElement("progress")
-					progress.style.width = "100%"
-					progress.max = 100;
-					let percentage = document.createElement("span")
-					percentage.style.marginLeft = "5px"
-					percentage.textContent = "0%"
-					let close_area = document.createElement("div")
-					close_area.title = chrome_i18n.cancelDownload
-					close_area.style.display = "flex"
-					close_area.style.marginLeft = "5px"
-					let close_but = closeSVG()
-					close_but.style.borderRadius = "50%"
-					close_but.style.width = "20px";
-					close_but.style.transition = "0.25s"
-					close_but.onmouseover = _=>{
-						close_but.setAttribute("fill", "#c80000")
-					}
-					close_but.onmouseout = _=>{
-						close_but.setAttribute("fill", "red")
-					}
-					close_area.appendChild(close_but)
-					div.appendChild(progress)
-					div.appendChild(percentage)
-					div.appendChild(close_area)
-					a.appendChild(div)
-
-					let on_progress = percent=>{
-						progress.value = percent;
-						percentage.textContent = percent + "%"
-					}
-					let finish = _=>{
-						div.remove()
-						a.style.background = null
-						setTimeout(function(){
-							a.removeAttribute("blocked")
-						}, 100)
-					}
-					let abort;
-					if (args.downloader_type == "fetch"){
-						abort = await videoDownloadV3(href, targetFileName, on_progress, finish)
-					}
-					else if (args.downloader_type == "xhr") {
-						abort = videoDownloadV2(href, targetFileName, on_progress, finish)
-					}
-					close_but.onclick = _=>{
-						abort()
-						finish()
-					}
-				}
-			}
-		}
-		else{
-			a.href = href
-			a.target = '_blank'
-			a.download = filename
-			a.title = chrome_i18n.downloadLinkDesc
-		}
-		a.style.display = "block"
-		a.style.color = "white"
-		a.style.textDecoration = "none"
-		a.style.padding = "4px 5px"
-		a.style.margin = "2px 0"
-		a.style.borderRadius = "6px"
-		a.style.transition = "0.2s"
-		a.style.cursor = "pointer"
-
-		a.onmouseover = function(){
-			a.style.background = "rgb(0, 0, 255, 0.75)"
-		}
-		a.onmouseout = function(){
-			a.style.background = null
-		}
-
-		let span = document.createElement("span")
-		span.textContent = title
-		let span2 = document.createElement("span")
-		span2.style.float = "right"
-		span2.textContent = size
-
-		a.appendChild(span)
-		a.appendChild(span2)
-		return a;
-	}
-
-	function buildSubtitles(data){
-		const details = document.createElement("details")
-		details.style.border = "1px solid gray";
-		details.style.borderRadius = "8px";
-		details.style.marginTop = "6px";
-		details.style.overflow = "hidden"
-		const summary = document.createElement("summary")
-		summary.textContent = chrome_i18n.subtitles;
-		summary.style.textAlign = "center";
-		summary.style.cursor = "pointer";
-		summary.style.transition = "0.2s";
-		summary.style.padding = "4px 5px";
-		summary.style.borderBottom = "1px solid gray";
-		summary.onmouseover = function(){
-			summary.style.background = "gray"
-		}
-		summary.onmouseout = function(){
-			summary.style.background = null
-		}
-		details.appendChild(summary)
-
-		const array = data.split(",")
-		array.forEach(async function(e){
-			let temp = e.split("[")[1].split("]");
-			let lang = temp[0];
-			let link = temp[1];
-			let size = await getFileSize(link, args.fast_filesize) || 0;
-			size = formatBytes(size, 1);
-			let element = makeLink(lang, link, size);
-			details.appendChild(element);
-		})
-		return details
-	}
-
-	var timer;
-	function show_download_menu(){
-		let div = document.getElementById("downloadMenu")
-		setTimeout(function(){
-			document.body.onclick = hide_download_menu
-		}, 50)
-		if (div.style.display == "none"){
-			div.style.display = "flex"
-			setTimeout(function(){
-				div.style.transform = "scale(1)"
-				div.style.opacity = 1
-			}, 10)
-		}
-		else{
-			if (timer) {
-				clearTimeout(timer);
-				div.style.transform = "scale(1)"
-				div.style.opacity = 1
-			}
-		}
-	}
-	function hide_download_menu(event){
-		let div = document.getElementById("downloadMenu")
-		let path = event.path || (event.composedPath && event.composedPath());
-		if (!path.includes(div)){
-			div.style.transform = "scale(0)"
-			div.style.opacity = 0
-			setTimeout(function(){
-				document.body.onclick = ""
-			}, 50)
-			timer = setTimeout(function(){
-				div.style.display = "none"
-			}, 400)
-		}
-	}
-
-	function videoDownloadV2(url, filename, on_progress, on_complete){
-		let xhr = new XMLHttpRequest();
-		xhr.open('GET', url, true);
-		xhr.responseType = 'blob';
-		xhr.onprogress = prog=>{
-			on_progress(Math.round((prog.loaded / prog.total) * 100))
-		}
-		xhr.onload = function () {
-			window.URL = window.URL || window.webkitURL;
-			let file = new Blob([xhr.response], { type : 'application/octet-stream' });
-			let a_el = document.createElement('a')
-			a_el.href = window.URL.createObjectURL(file);
-			a_el.download = `${filename}.mp4`;
-			a_el.click();
-			setTimeout(function(){
-				on_complete()
-			}, 1000)
-		};
-		xhr.send()
-		return ()=>{xhr.abort()}
-	}
-
-	async function videoDownloadV3(url, fileName, on_progress, on_complete){
-		let canDownload = true;
-		let _blobs = [];
-		let _next_offset = 0;
-		let CHUNK_SIZE = parseInt(args.chunk_size)*1024*1024;
-		let downloaded = 0;
-		let filesize = await getFileSize(url) || 0
-		let controller = new AbortController();
-
-		function fetchNextPart(_writable){
-			fetch(url, {
-				signal: controller.signal,
-				method: "GET",
-				headers: {
-					Range: `bytes=${_next_offset}-${Math.min(_next_offset + CHUNK_SIZE, filesize)}`,
-				}
-			})
-			.then((res) => {
-				if (![200, 206].includes(res.status)) { throw new Error("Not 200/206 response: " + res.status); }
-				return new Response(
-					new ReadableStream({
-						start(controller) {
-							const reader = res.body.getReader();
-							read();
-							function read() {
-								reader.read().then(({done, value}) => {
-									if (done) {
-										controller.close();
-										return;
-									}
-									downloaded += value.byteLength;
-									_next_offset = downloaded;
-									on_progress(Math.round((downloaded / filesize) * 100))
-									controller.enqueue(value);
-									read();
-								}).catch(error => {
-									console.error(error);
-									controller.error(error)
-								})
-							}
-						}
-					})
-				);
-			})
-			.then(response => response.blob())
-			.then((resBlob) => {
-				if (_writable) {
-					_writable.write(resBlob);
-				} else {
-					_blobs.push(resBlob);
-				}
-			})
-			.then(() => {
-				if (_next_offset < filesize) {
-					if (canDownload){
-						fetchNextPart(_writable);
-					} else {
-						throw new Error("Aborted!")
-					}
-				} else {
-					if (_writable) {
-						_writable.close().then(() => {
-							on_complete()
-						});
-					} else {
-						save()
-						on_complete()
-					}
-				}
-			})
-			.catch((reason) => {
-				console.error(reason)
-				on_complete()
-			});
-		};
-
-		function save(){
-			const blob = new Blob(_blobs, { type: "video/mp4" });
-			const blobUrl = window.URL.createObjectURL(blob);
-			const a = document.createElement("a");
-			document.body.appendChild(a);
-			a.href = blobUrl;
-			a.download = fileName;
-			a.click();
-			document.body.removeChild(a);
-			window.URL.revokeObjectURL(blobUrl);
-		};
-
-		const supportsFileSystemAccess = "showSaveFilePicker" in window;
-		if (supportsFileSystemAccess) {
-			window.showSaveFilePicker({
-				suggestedName: fileName,
-				types: [{
-					description: 'Video File',
-					accept: {'video/mp4': ['.mp4']}
-				}]
-			}).then((handle) => {
-				fileName = handle.name;
-				handle.createWritable()
-				.then((writable) => {
-					fetchNextPart(writable);
-				})
-			})
-			.catch((err) => {
-				if (err.name !== "AbortError") {
-					console.error(err.name, err.message);
-				}
-				on_complete()
-			});
-		} else {
-			fetchNextPart(null);
-		}
-		return ()=>{canDownload = false;controller.abort()}
-	}
-
-	async function getFileSize(url, fast=false) {
-		async function makeRequest(method) {
-			let args = {}
-			let controller = new AbortController();
+	function ajaxViaSof(url, params){
+		return new Promise((resolve, reject) => {
+			if (typeof window.sof === "undefined" || typeof window.sof.ajax !== "function")
+				return reject(new Error("sof.ajax missing"));
 			try {
-				let resp = await fetch(url, {
-					method: method,
-					signal: controller.signal
-				})
-				controller.abort();
-				return resp.headers.get('Content-Length') || null
-			} catch (e){
-				return null;
+				window.sof.ajax(url, params, (resp) => {
+					try { resolve(typeof resp === "string" ? JSON.parse(resp) : resp); }
+					catch(e){ reject(new Error("non-JSON")); }
+				}, { error: (msg) => reject(new Error("sof.ajax: " + msg)) });
+			} catch(e){ reject(e); }
+		});
+	}
+
+	async function fetchLinksForEpisode(filmInfo, ep){
+		const t = Date.now();
+		const url = (window.dle_root ?? "/") + "ajax/get_cdn_series/?t=" + t;
+		const params = {
+			id: filmInfo.id,
+			translator_id: filmInfo.translator?.id || 0,
+			season: ep.seasonId || filmInfo.season?.id || 0,
+			episode: ep.id || 0,
+			favs: document.querySelector("#ctrl_favs")?.value ?? "",
+			action: filmInfo.type === "video.movie" ? "get_movie" : "get_stream"
+		};
+		dbg("fetchLinks ep", ep.id, params);
+		let data;
+		try { data = await ajaxViaSof(url, params); }
+		catch(e){ dbgErr("  sof.ajax failed", ep.id, e.message); return null; }
+		dbg("  success:", data?.success, "url:", !!data?.url);
+		if (data?.success !== true || !data.url) { dbgWarn("  bad response", ep.id); return null; }
+
+		const decoded = decodeLinks(data.url);
+		if (!decoded){ dbgErr("  decode null", ep.id); return null; }
+
+		const qualities = {};
+		const seen = [];
+		decoded.split(",").forEach(entry => {
+			const p = entry.split("[");
+			if (p.length < 2) return;
+			const inner = p[1].split("]");
+			if (inner.length < 2) return;
+			const quality = inner[0].replace(/<[^>]*>/g, "").trim();
+			const links = inner[1].split(" or ").map(x => x.trim())
+				.filter(x => x.endsWith(".mp4") && !seen.includes(x));
+			links.forEach(l => seen.push(l));
+			if (links.length && quality) qualities[quality] = links;
+		});
+		dbg("  qualities:", Object.keys(qualities));
+		return Object.keys(qualities).length ? { qualities, subtitle: data.subtitle, defaultQuality: data.quality } : null;
+	}
+
+	async function getFileSize(url, fast = false){
+		async function trySize(method){
+			const c = new AbortController();
+			try {
+				const r = await fetch(url, { method, signal: c.signal });
+				c.abort();
+				return r.headers.get("Content-Length") || null;
+			} catch(e){ return null; }
+		}
+		let s = await trySize("HEAD");
+		if (s === null && !fast) s = await trySize("GET");
+		return s;
+	}
+
+	function save(blobs, fileName){
+		const blob = new Blob(blobs, { type: "video/mp4" });
+		const blobUrl = URL.createObjectURL(blob);
+		const a = document.createElement("a");
+		document.body.appendChild(a);
+		a.href = blobUrl;
+		a.download = fileName;
+		a.click();
+		document.body.removeChild(a);
+		setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
+		dbg("save()", fileName, "parts:", blobs.length, "size:", blob.size);
+	}
+
+	async function videoDownloadV3(url, fileName, hooks = {}){
+		const CHUNK = runtimeChunkMB * 1024 * 1024;
+		const PARALLEL = Math.max(1, runtimeParallel);
+		const filesize = parseInt(await getFileSize(url)) || 0;
+		dbg("download", fileName, "size:", filesize, "chunkMB:", runtimeChunkMB, "parallel:", PARALLEL);
+
+		let firstBlob = null, rangeSupported = false;
+		try {
+			const res = await fetchWithTimeout(url, { headers: { Range: `bytes=0-${Math.min(CHUNK, filesize || CHUNK) - 1}` } }, 180000);
+			firstBlob = await res.blob();
+			rangeSupported = (res.status === 206) || (filesize && firstBlob.size < filesize);
+			dbg("probe:", res.status, "blob:", firstBlob.size, "ranges:", rangeSupported);
+		} catch(e){ dbgWarn("probe failed:", e.message); }
+
+		if (!rangeSupported || !filesize){
+			dbg("single fetch");
+			if (!firstBlob) firstBlob = await (await fetchWithTimeout(url, {}, 600000)).blob();
+			hooks.onProgress?.(100);
+			hooks.onSaved?.(firstBlob.size);
+			save([firstBlob], fileName);
+			return;
+		}
+
+		const blobs = [firstBlob];
+		let offset = firstBlob.size;
+		const ranges = [];
+		for (let o = offset; o < filesize; o += CHUNK) ranges.push([o, Math.min(o + CHUNK, filesize) - 1]);
+		const TOTAL = ranges.length + 1;
+		hooks.onChunks?.(TOTAL);
+		hooks.onChunkDone?.(0);
+
+		const parts = new Array(ranges.length).fill(null);
+		let next = 0, done = 1;
+
+		async function fetchRange(s, e, idx){
+			for (let a = 1; a <= 2; a++){
+				try {
+					const res = await fetchWithTimeout(url, { headers: { Range: `bytes=${s}-${e}` } }, 90000);
+					if (res.status !== 206 && res.status !== 200) throw new Error("HTTP " + res.status);
+					const b = await res.blob();
+					if (!b.size) throw new Error("empty");
+					return b;
+				} catch(err){
+					dbgWarn(`chunk ${idx} try ${a}:`, err.message);
+					if (a === 2) throw err;
+				}
 			}
 		}
-		let size = await makeRequest('HEAD')
-		if (size === null && !fast) {
-			return await makeRequest('GET')
+
+		function pct(){ hooks.onProgress?.(Math.min(100, Math.round((done / TOTAL) * 100))); }
+		pct();
+
+		const worker = async () => {
+			while (true){
+				const i = next++;
+				if (i >= ranges.length) return;
+				const [s, e] = ranges[i];
+				const idx = i + 1;
+				hooks.onChunkStart?.(idx);
+				const b = await fetchRange(s, e, idx);
+				parts[i] = b;
+				done++;
+				hooks.onChunkDone?.(idx);
+				pct();
+			}
+		};
+
+		await Promise.all(Array.from({ length: Math.min(PARALLEL, ranges.length) }, worker));
+		const total = blobs[0].size + parts.reduce((a, b) => a + (b?.size || 0), 0);
+		dbg("done. total:", total, "expected:", filesize);
+		hooks.onSaved?.(total);
+		save([...blobs, ...parts.filter(Boolean)], fileName);
+	}
+
+	function stripEpSuffix(title){
+		return (title || "")
+			.replace(/\s*[•\-–|]?\s*(Серия\s*\d+|S\d+\s*[Ee]\d+|\bE\d+\b|сезон\s*\d+.*)$/i, "")
+			.trim();
+	}
+
+	function buildFileName({ title, origTitle, season, episode, epName, translation, res, year }){
+		let out = "";
+		if (args.filename_structure){
+			const map = {
+				title: title || "",
+				origTitle: origTitle || "",
+				s: season || "",
+				ep: episode || "",
+				epName: epName || episode || "",
+				tr: translation || "",
+				res: res || "",
+				year: year || ""
+			};
+			out = args.filename_structure;
+			Object.keys(map).forEach(k => {
+				out = out.replaceAll("%" + k, map[k]);
+			});
+			// collapse accidental duplicate season/episode numbers
+			out = out.replace(/\b(\d+)\s+S\1\b/g, "S$1");        // "1 S1" -> "S1"
+			out = out.replace(/\b(\d+)\s+E\1\b/g, "E$1");        // "22 E22" -> "E22"
 		}
-		return size
+		out = (out || "").trim();
+		if (!out || out.startsWith(".") || /^%/.test(out))
+			out = `video_S${season || "?"}E${episode || "?"}_${res || ""}`;
+		out = out.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim();
+		return out || "video";
 	}
 
-	function formatBytes(bytes, decimals = 2) {
-		if (bytes == 0) return '';
-		const k = 1024;
-		const dm = decimals < 0 ? 0 : decimals;
-		const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-		const i = Math.floor(Math.log(bytes) / Math.log(k));
-		return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-	}
-
-	function LOADER(){
-		const svgNamespace = "http://www.w3.org/2000/svg";
-		function createCircle(cx, begin) {
-			let circle = document.createElementNS(svgNamespace, "circle");
-			circle.setAttribute("cx", cx);
-			circle.setAttribute("cy", "12");
-			circle.setAttribute("r", "3");
-			circle.setAttribute("fill", "lightblue");
-
-			let animate = document.createElementNS(svgNamespace, "animate");
-			animate.setAttribute("attributeName", "r");
-			animate.setAttribute("begin", begin);
-			animate.setAttribute("dur", "0.75s");
-			animate.setAttribute("values", "3;.2;3");
-			animate.setAttribute("repeatCount", "indefinite");
-
-			circle.appendChild(animate);
-			return circle;
+	function makeEpisodeRow(ep){
+		let wrap = document.getElementById("bd-rows");
+		if (!wrap){
+			wrap = document.createElement("div");
+			wrap.id = "bd-rows";
+			wrap.style.cssText = "margin-top:6px;display:flex;flex-direction:column;gap:6px;max-height:26vh;overflow:auto";
+			document.getElementById("batchDownloader")?.appendChild(wrap);
 		}
-		const div = document.createElement("div")
-		const svg = document.createElementNS(svgNamespace, "svg");
-		svg.setAttribute("viewBox", "0 0 24 24")
-		svg.style.height = "50px"
-		svg.style.margin = "auto"
-		svg.style.display = "block"
-		svg.appendChild(createCircle("4", "0s"));
-		svg.appendChild(createCircle("12", "0.15s"));
-		svg.appendChild(createCircle("20", "0.3s"));
-		div.appendChild(svg)
-		return div
-	}
-	function makeSVG(viewBox, path){
-		const svgNamespace = "http://www.w3.org/2000/svg";
-		let svg = document.createElementNS(svgNamespace, "svg");
-		svg.setAttribute("viewBox", viewBox)
-		let path_el = document.createElementNS(svgNamespace, "path");
-		path_el.setAttribute("d", path);
-		svg.append(path_el)
-		return svg
-	}
-	function closeSVG(color="red"){
-		const svgNamespace = "http://www.w3.org/2000/svg";
-		let svg = document.createElementNS(svgNamespace, "svg");
-		svg.setAttribute("viewBox", "0 0 512 512")
-		svg.setAttribute("fill", color);
-		let circle = document.createElementNS(svgNamespace, "circle");
-		circle.setAttribute("cx", "256");
-		circle.setAttribute("cy", "256");
-		circle.setAttribute("r", "256");
-		svg.append(circle)
-		let path_el = document.createElementNS(svgNamespace, "path");
-		path_el.setAttribute("d", "M334.63 177.37a24 24 0 0 1 0 33.94L289.94 256l44.69 44.69a24 24 0 1 1-33.94 33.94L256 289.94l-44.69 44.69a24 24 0 1 1-33.94-33.94L222.06 256l-44.69-44.69a24 24 0 1 1 33.94-33.94L256 222.06l44.69-44.69a24 24 0 0 1 33.94 0z");
-		path_el.setAttribute("fill", "#fff");
-		svg.append(path_el)
-		return svg
+		const row = document.createElement("div");
+		row.style.cssText = "font-size:11px;color:#ddd";
+		const label = document.createElement("div");
+		label.style.cssText = "display:flex;justify-content:space-between;gap:6px;margin-bottom:2px";
+		const nm = document.createElement("span");
+		nm.textContent = ep.name || ("E" + ep.id);
+		nm.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px";
+		const pc = document.createElement("span");
+		pc.textContent = "0%";
+		label.appendChild(nm);
+		label.appendChild(pc);
+		const bar = document.createElement("div");
+		bar.style.cssText = "display:flex;gap:1px;height:8px;background:#111;border-radius:2px;overflow:hidden";
+		row.appendChild(label);
+		row.appendChild(bar);
+		wrap.appendChild(row);
+
+		const cells = [];
+		return {
+			setTotal(total){
+				bar.replaceChildren();
+				cells.length = 0;
+				for (let i = 0; i < total; i++){
+					const c = document.createElement("div");
+					c.style.cssText = "flex:1;background:#333;transition:background .15s";
+					bar.appendChild(c);
+					cells.push(c);
+				}
+			},
+			chunkStart(i){ if (cells[i]) cells[i].style.background = "#2b7fff"; },
+			chunkDone(i){ if (cells[i]) cells[i].style.background = "#39c26b"; },
+			progress(p){ pc.textContent = p + "%"; },
+			saved(name){ pc.textContent = "saved ✓"; pc.style.color = "#39c26b"; if (name) nm.textContent = name; },
+			failed(){ pc.textContent = "failed ✗"; pc.style.color = "#ff5b5b"; }
+		};
 	}
 
-	function vpnAlert(){
-		const div = document.createElement("div")
-		const svg = makeSVG("0 0 24 24", "m20.45 5.468-4-3a.753.753 0 0 0-.45-.15H8a.753.753 0 0 0-.45.15l-4 3a.753.753 0 0 0-.3.6v4.211c0 4.97 3.126 9.481 7.784 11.228a2.744 2.744 0 0 0 1.937-.001c4.653-1.746 7.779-6.257 7.779-11.227V6.068a.75.75 0 0 0-.3-.6Zm-7.7 6.773V14a.75.75 0 0 1-1.5 0v-1.759c-.589-.282-1-.879-1-1.574 0-.965.785-1.75 1.75-1.75s1.75.785 1.75 1.75c0 .695-.411 1.292-1 1.574Z")
-		svg.setAttribute("fill", "white")
-		svg.style.height = "55px"
-		div.appendChild(svg)
+	async function runBatch(selected, quality, statusEl, btn){
+		dbg("runBatch:", selected.length, "quality:", quality, "parallel:", runtimeParallel, "chunkMB:", runtimeChunkMB);
+		let done = 0, failed = 0;
 
-		const h1 = document.createElement("h5")
-		h1.style.color = "red"
-		h1.textContent = chrome_i18n.errorStr
-		div.appendChild(h1)
-		const h2 = document.createElement("h5")
-		h2.textContent = chrome_i18n.vpnErrorMsg
-		div.appendChild(h2)
-		updateDownloadMenuPopup(div)
-		updateDownloadMenuHeader()
-		updateDownloadMenuBody()
-	}
+		const rawTitle = document.querySelector(".b-content__main .b-post__title")?.textContent.split("/")[0].trim() || "video";
+		const baseTitle = stripEpSuffix(rawTitle);
+		const origEl = document.querySelector(".b-content__main .b-post__origtitle");
+		const rawOrig = origEl ? origEl.textContent.split("/")[0].trim() : baseTitle;
+		const baseOrig = stripEpSuffix(rawOrig);
+		const year = document.querySelector('.b-content__main .b-post__info a[href*="/year/"]')?.getAttribute("href")?.match(/\d{4}/)?.[0];
 
-	function donationPopup(){
-		function checkLastNotificationTime(){
-			let currentTime = Math.floor(Date.now() / 1000);
-			let lastNotificationTime = localStorage.getItem('lastNotificationTime');
-			if (!lastNotificationTime || (currentTime - lastNotificationTime > 12*60*60)) {
-				return true;
-			} else {
-				return false;
+		for (const ep of selected){
+			const tag = `S${ep.seasonId}E${ep.id}`;
+			const row = makeEpisodeRow(ep);
+			try {
+				const links = ep.data || await fetchLinksForEpisode(filmInfo, ep);
+				if (!links) throw new Error("no links");
+				ep.data = links;
+				const qKeys = Object.keys(links.qualities);
+				const q = (quality !== "best" && links.qualities[quality]) ? quality : qKeys[0];
+				const candidates = links.qualities[q] || [];
+				dbg("ep", tag, "quality:", q, "links:", candidates.length);
+
+				let ok = false;
+				for (const link of candidates){
+					try {
+						const fileName = buildFileName({
+							title: baseTitle,
+							origTitle: baseOrig,
+							season: ep.seasonId,
+							episode: ep.id,
+							epName: ep.name,
+							translation: filmInfo.translator?.name,
+							res: q,
+							year
+						}) + ".mp4";
+						dbg("ep", tag, "→", fileName);
+						await videoDownloadV3(link, fileName, {
+							onChunks: (t) => row.setTotal(t),
+							onChunkStart: (i) => row.chunkStart(i),
+							onChunkDone: (i) => row.chunkDone(i),
+							onProgress: (p) => row.progress(p),
+							onSaved: () => row.saved(fileName)
+						});
+						ok = true;
+						break;
+					} catch(e){ dbgWarn("ep", tag, "link failed:", e.message); }
+				}
+				if (!ok) throw new Error("all links failed");
+				done++;
+			} catch(e){
+				failed++;
+				row.failed();
+				dbgErr("ep", tag, "FAILED:", e.message);
 			}
+			if (statusEl) statusEl.textContent = `done ${done} | failed ${failed} | ${selected.length - done - failed} left`;
 		}
-		if (checkLastNotificationTime()){
-			const popup = document.createElement("div")
-			const svg = makeSVG("0 0 32 32", "M21 24.3h-7.09a.5.5 0 0 1 0-1H21a1.32 1.32 0 1 0 0-2.64h-5.1a.5.5 0 0 1-.3-.11l-1.43-1.14a4.99 4.99 0 0 0-5.1-.69l-1.87.8a.5.5 0 0 1-.4-.91l1.88-.8a6 6 0 0 1 6.12.82l1.28 1.03H21a2.32 2.32 0 1 1 0 4.63Zm-4.04 5.2a4.96 4.96 0 0 1-1.58-.26l-8.45-2.81a.5.5 0 1 1 .32-.95l8.45 2.82a3.99 3.99 0 0 0 3.3-.36l9.86-5.92a1.32 1.32 0 1 0-1.36-2.26l-4.17 2.5a.5.5 0 0 1-.51-.86l4.17-2.5a2.32 2.32 0 1 1 2.38 3.97l-9.86 5.92a4.96 4.96 0 0 1-2.55.71ZM7 27.5H2a.5.5 0 0 1 0-1h4.5v-9H2a.5.5 0 0 1 0-1h5a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5Zm10.5-11a7 7 0 1 1 7-7 7 7 0 0 1-7 7Zm0-13a6 6 0 1 0 6 6 6 6 0 0 0-6-6Zm0 3.47a.5.5 0 0 1-.5-.5v-.92a.5.5 0 1 1 1 0v.92a.5.5 0 0 1-.5.5Zm0 6.98a.5.5 0 0 1-.5-.5v-.92a.5.5 0 0 1 1 0v.92a.5.5 0 0 1-.5.5Zm0-.97a2.02 2.02 0 0 1-2.1-1.92.5.5 0 0 1 1 0 1.12 1.12 0 0 0 2.2 0 .87.87 0 0 0-.63-.88l-1.26-.41a1.88 1.88 0 0 1-1.32-1.83 2.11 2.11 0 0 1 4.21 0 .5.5 0 0 1-1 0 1.12 1.12 0 0 0-2.2 0 .87.87 0 0 0 .63.88l1.26.41a1.88 1.88 0 0 1 1.32 1.83 2.02 2.02 0 0 1-2.11 1.92Z")
-			svg.setAttribute("fill", "lime")
-			svg.style.height = "48px"
-			popup.appendChild(svg)
+		dbg("runBatch complete done:", done, "failed:", failed);
+		if (statusEl) statusEl.textContent = `DONE ${done}${failed ? " | FAILED " + failed : ""}`;
+		if (btn){ btn.disabled = false; btn.textContent = "Download selected"; }
+	}
 
-			const h = document.createElement("h5")
-			h.style.color = "white"
-			h.textContent = chrome_i18n.donateTitle
-			popup.appendChild(h)
+	function buildControls(){
+		document.getElementById("batchDownloader")?.remove();
+		const det = detectEpisodes();
+		episodeCache = det.episodes;
+		if (!episodeCache.length) return;
+		filmInfo = getFilmInfo();
 
-			const a = document.createElement("a")
-			a.href = "https://donatello.to/super_zombi"
-			a.target = "_blank"
-			popup.appendChild(a)
-			
-			const button = document.createElement("button")
-			button.textContent = chrome_i18n.donateButton
-			a.appendChild(button)
-			button.style.setProperty("--glow-color", "#00a0b0");
-			button.style.border = ".25em solid var(--glow-color)";
-			button.style.padding = "0.5em 2em";
-			button.style.margin = "0.5em";
-			button.style.color = "var(--glow-color)";
-			button.style.fontWeight = "bold";
-			button.style.background = "black";
-			button.style.borderRadius = "0.75em";
-			button.style.outline = "none";
-			button.style.boxShadow = "0 0 1em .25em var(--glow-color), inset 0 0 1em 0 var(--glow-color)";
-			button.style.textShadow = "0 0 1em var(--glow-color)";
-			button.style.transition = "all 0.3s";
-			button.onmouseover = _=>{
-				button.style.color = "white";
-				button.style.background = "var(--glow-color)";
-				button.style.boxShadow = "0 0 1.25em .5em var(--glow-color)";
-			}
-			button.onmouseout = _=>{
-				button.style.color = "var(--glow-color)";
-				button.style.background = "black";
-				button.style.boxShadow = "0 0 1em .25em var(--glow-color), inset 0 0 1em 0 var(--glow-color)";
-			}
+		const root = document.createElement("div");
+		root.id = "batchDownloader";
+		root.style.cssText = "position:fixed;right:10px;top:10px;z-index:99999;background:rgba(30,30,30,.92);backdrop-filter:blur(5px);color:#fff;padding:10px;border-radius:8px;box-shadow:0 2px 8px #000;font:13px sans-serif;max-height:88vh;overflow:auto;width:310px";
 
-			const close_but = closeSVG()
-			close_but.style.position = "absolute"
-			close_but.style.zIndex = 3
-			close_but.style.top = "3px"
-			close_but.style.right = "3px"
-			close_but.style.cursor = "pointer"
-			close_but.style.borderRadius = "50%"
-			close_but.style.width = "22px";
-			close_but.style.transition = "0.25s"
-			close_but.onmouseover = _=>{
-				close_but.setAttribute("fill", "#c80000")
-			}
-			close_but.onmouseout = _=>{
-				close_but.setAttribute("fill", "red")
-			}
-			popup.appendChild(close_but)
+		const title = document.createElement("h4");
+		title.textContent = (filmInfo.title || "Episodes") + (det.season?.name ? " • " + det.season.name : "");
+		title.style.cssText = "margin:0 0 8px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+		root.appendChild(title);
 
-			const popupAction = _=>{
-				updateDownloadMenuPopup(popup, false)
-				const currentTime = Math.floor(Date.now() / 1000)
-				localStorage.setItem('lastNotificationTime', currentTime)
+		const allRow = document.createElement("label");
+		allRow.style.cssText = "display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid #555;margin-bottom:4px;cursor:pointer";
+		const allCb = document.createElement("input");
+		allCb.type = "checkbox";
+		allRow.appendChild(allCb);
+		allRow.appendChild(document.createTextNode("All episodes in season"));
+		root.appendChild(allRow);
+
+		const list = document.createElement("div");
+		list.style.cssText = "display:flex;flex-direction:column;gap:2px;max-height:26vh;overflow:auto;margin-bottom:8px";
+		const boxes = [];
+		episodeCache.forEach(ep => {
+			const r = document.createElement("label");
+			r.style.cssText = "display:flex;gap:6px;align-items:center;padding:2px 0;cursor:pointer";
+			const cb = document.createElement("input");
+			cb.type = "checkbox";
+			cb.value = ep.id;
+			cb.dataset.name = ep.name;
+			cb.dataset.season = ep.seasonId;
+			boxes.push(cb);
+			r.appendChild(cb);
+			r.appendChild(document.createTextNode(ep.name || ep.id));
+			list.appendChild(r);
+		});
+		root.appendChild(list);
+		allCb.onchange = () => boxes.forEach(b => b.checked = allCb.checked);
+
+		const qRow = document.createElement("div");
+		qRow.style.cssText = "display:flex;gap:6px;align-items:center;margin-bottom:8px";
+		qRow.appendChild(document.createTextNode("Quality:"));
+		const qSelect = document.createElement("select");
+		qSelect.style.cssText = "flex:1;background:#222;color:#fff;border:1px solid #555;border-radius:4px;padding:2px";
+		qSelect.disabled = true;
+		qRow.appendChild(qSelect);
+		root.appendChild(qRow);
+
+		const pRow = document.createElement("div");
+		pRow.style.cssText = "display:flex;gap:6px;align-items:center;margin-bottom:4px";
+		const pLabel = document.createElement("span");
+		pLabel.textContent = "Parallel:";
+		const pSlider = document.createElement("input");
+		pSlider.type = "range";
+		pSlider.min = "1";
+		pSlider.max = "16";
+		pSlider.step = "1";
+		pSlider.value = String(runtimeParallel);
+		pSlider.style.cssText = "flex:1";
+		const pVal = document.createElement("span");
+		pVal.textContent = runtimeParallel;
+		pVal.style.cssText = "width:24px;text-align:right";
+		pRow.appendChild(pLabel);
+		pRow.appendChild(pSlider);
+		pRow.appendChild(pVal);
+		root.appendChild(pRow);
+		pSlider.oninput = () => {
+			runtimeParallel = parseInt(pSlider.value);
+			pVal.textContent = runtimeParallel;
+			dbg("parallel set to", runtimeParallel);
+		};
+
+		const cRow = document.createElement("div");
+		cRow.style.cssText = "display:flex;gap:6px;align-items:center;margin-bottom:8px";
+		const cLabel = document.createElement("span");
+		cLabel.textContent = "Chunk MB:";
+		const cSel = document.createElement("select");
+		cSel.style.cssText = "flex:1;background:#222;color:#fff;border:1px solid #555;border-radius:4px;padding:2px";
+		[2,3,5,8,10,16,25].forEach(v => {
+			const o = document.createElement("option");
+			o.value = v;
+			o.textContent = v;
+			cSel.appendChild(o);
+		});
+		cSel.value = String(runtimeChunkMB);
+		cRow.appendChild(cLabel);
+		cRow.appendChild(cSel);
+		root.appendChild(cRow);
+		cSel.onchange = () => {
+			runtimeChunkMB = parseInt(cSel.value);
+			dbg("chunkMB set to", runtimeChunkMB);
+		};
+
+		const btn = document.createElement("button");
+		btn.textContent = "Download selected";
+		btn.style.cssText = "width:100%;padding:6px;background:#1e6fd9;color:#fff;border:none;border-radius:4px;cursor:pointer";
+		root.appendChild(btn);
+
+		const status = document.createElement("div");
+		status.style.cssText = "margin-top:6px;font-size:11px;color:#aaa;text-align:center;min-height:14px";
+		status.textContent = "loading qualities…";
+		root.appendChild(status);
+
+		const rowsWrap = document.createElement("div");
+		rowsWrap.id = "bd-rows";
+		rowsWrap.style.cssText = "margin-top:6px;display:flex;flex-direction:column;gap:6px;max-height:26vh;overflow:auto";
+		root.appendChild(rowsWrap);
+
+		document.body.appendChild(root);
+
+		btn.onclick = async () => {
+			const selected = boxes.filter(b => b.checked).map(b => {
+				const ep = episodeCache.find(x => x.id === b.value);
+				return ep || { id: b.value, name: b.dataset.name, seasonId: b.dataset.season };
+			});
+			if (!selected.length){ status.textContent = "No episodes selected"; return; }
+			document.getElementById("bd-rows").replaceChildren();
+			btn.disabled = true;
+			btn.textContent = "Downloading…";
+			await runBatch(selected, qSelect.value || "best", status, btn);
+		};
+
+		(async () => {
+			for (let i = 0; i < Math.min(3, episodeCache.length); i++){
+				const ep = episodeCache[i];
+				try {
+					const r = await fetchLinksForEpisode(filmInfo, ep);
+					if (r && Object.keys(r.qualities).length){
+						ep.data = r;
+						const opts = ["best", ...Object.keys(r.qualities)];
+						qSelect.replaceChildren(...opts.map(q => {
+							const o = document.createElement("option");
+							o.value = q;
+							o.textContent = q;
+							return o;
+						}));
+						qSelect.value = "best";
+						qSelect.disabled = false;
+						status.textContent = "qualities: " + Object.keys(r.qualities).join(", ");
+						dbg("qualities:", opts);
+						return;
+					}
+				} catch(e){ dbgErr("quality probe ep", ep.id, e); }
 			}
-			close_but.onclick = _=>popupAction()
-			button.onclick = _=>popupAction()
-			updateDownloadMenuPopup(popup)
-		}
+			const o = document.createElement("option");
+			o.value = "best";
+			o.textContent = "best (auto)";
+			qSelect.replaceChildren(o);
+			qSelect.value = "best";
+			qSelect.disabled = false;
+			status.textContent = "qualities unavailable — using each episode's first";
+			dbgWarn("quality probe failed; auto");
+		})();
+	}
+
+	const start = () => buildControls();
+	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+	else start();
+
+	function hideVK(){
+		const el = document.getElementById("vk_groups");
+		if (el) el.style.display = "none";
 	}
 }
